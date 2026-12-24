@@ -1,9 +1,9 @@
 {
-  "id": "/Hila/",
+  "id": "./",
   "name": "Hila — Conecta tus ideas",
   "short_name": "Hila",
   "lang": "es",
-  "start_url": "./",
+  "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "background_color": "#f6f5f0",
