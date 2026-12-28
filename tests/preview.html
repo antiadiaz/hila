@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hila · Prueba de IA local</title>
+<style>
+*{box-sizing:border-box}body{font:15px system-ui;background:#f6f5f0;color:#252825;margin:0;padding:24px}
+main{max-width:760px;margin:auto}h1{font-size:30px;letter-spacing:-1px;margin:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:24px 0}
+.card{background:#f4df9c;padding:18px;border-radius:12px;min-height:110px}
+.card:nth-child(2){background:#b4e6d1}.card:nth-child(3){background:#f0bce5}.card:nth-child(4){background:#dce1f6}
+button{font:inherit;padding:10px;border:1px solid #ddd;border-radius:8px;cursor:pointer}
+#previewState{padding:10px;background:white;border-radius:8px}
+</style>
+<body><main><h1>hila. <small style="font-size:14px;letter-spacing:0">Prueba de IA local</small></h1>
+<p>Este tablero de demostración no utiliza Firebase ni necesita iniciar sesión. No es la versión pública de Hila.</p>
+<p id="previewState" role="status">Comprobando compatibilidad…</p>
+<div class="cards" id="demoCards"></div>
+<div id="demoButton"></div>
+<p id="demoEdges"></p>
+</main>
+<script type="module">
+import {mountHilaAI,detectModel} from '../hila-ai.mjs';
+const $=id=>document.getElementById(id);
+const board={id:'preview',cards:[
+  {id:'a',title:'Paleta visual',text:'Colores que transmitan serenidad.'},
+  {id:'b',title:'Accesibilidad',text:'Contraste de texto, lectura clara, navegación por teclado.'},
+  {id:'c',title:'Tipografía',text:'Definir tamaños y jerarquía de texto para mejorar la legibilidad.'},
+  {id:'d',title:'Lanzamiento',text:'Preparar pruebas con usuarias y recoger opiniones.'}
+],edges:[]};
+for(const c of board.cards){
+  const card=document.createElement('div');card.className='card';
+  const h=document.createElement('strong');h.textContent=c.title;
+  const p=document.createElement('p');p.textContent=c.text;
+  card.append(h,p);$('demoCards').append(card);
+}
+try {
+  // Reuse the production markup and AI CSS, without executing the app or Firebase.
+  const source=await fetch('../index.html').then(r=>r.text());
+  const doc=new DOMParser().parseFromString(source,'text/html');
+  const css=document.createElement('style');css.textContent=doc.querySelector('style').textContent.split('/* Optional local AI:')[1].replace(/^.*?\*\//s,'');
+  css.textContent+='\n:root{--panel:#fff;--ink:#252825;--border:#ddd}button.primary{background:#436e5c;color:white}';
+  document.head.append(css);
+  $('demoButton').append(doc.querySelector('#aiToggle'));
+  $('aiToggle').style.width='46px';
+  document.body.append(doc.querySelector('#aiDialog'));
+  mountHilaAI({getContext:()=>({userId:'preview-only',board,editing:false}), applyConnection:(a,b)=>{
+    board.edges.push({a,b});$('demoEdges').textContent='Conexiones creadas: '+board.edges.map(e=>board.cards.find(c=>c.id===e.a).title+' ↔ '+board.cards.find(c=>c.id===e.b).title).join(' · ');
+    return true;
+  }});
+  const state=await detectModel();
+  const labels={available:'Modelo disponible. Pulsa el icono de destellos para probarlo.',downloadable:'Dispositivo compatible. Chrome descargará el modelo al comenzar.',downloading:'El modelo se está descargando. Pulsa el icono de destellos.',unavailable:'La API de IA local no está disponible en este dispositivo o navegador.'};
+  $('previewState').textContent=labels[state];
+} catch {
+  $('previewState').textContent='No pudo cargarse la página de prueba. Ábrela mediante un servidor localhost.';
+}
+</script>
+</body></html>
