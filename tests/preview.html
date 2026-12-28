@@ -6,9 +6,9 @@
 <style>
 *{box-sizing:border-box}body{font:15px system-ui;background:#f6f5f0;color:#252825;margin:0;padding:24px}
 main{max-width:760px;margin:auto}h1{font-size:30px;letter-spacing:-1px;margin:0}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:24px 0}
-.card{background:#f4df9c;padding:16px;border-radius:12px;min-height:110px}
-.card:nth-child(4n+2){background:#b4e6d1}.card:nth-child(4n+3){background:#f0bce5}.card:nth-child(4n+4){background:#dce1f6}
+.cards{position:relative;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:24px 0}
+.card{position:relative;z-index:1;background:#f4df9c;padding:16px;border-radius:12px;min-height:110px}
+.card:nth-of-type(4n+2){background:#b4e6d1}.card:nth-of-type(4n+3){background:#f0bce5}.card:nth-of-type(4n+4){background:#dce1f6}
 .card input,.card textarea{display:block;width:100%;border:1px solid transparent;color:#252825;background:transparent;font:inherit;line-height:1.4;margin:0;padding:3px;border-radius:4px;box-sizing:border-box}
 .card input{font-weight:700;margin-bottom:8px}.card textarea{min-height:5em;resize:vertical}
 .card input:focus,.card textarea:focus{border-color:#436e5c;outline:none}
@@ -16,12 +16,12 @@ button{font:inherit;padding:10px;border:1px solid #ddd;border-radius:8px;cursor:
 #previewState{padding:10px;background:white;border-radius:8px}
 .actions{display:flex;align-items:center;gap:12px}#demoButton{display:flex;align-items:center;gap:8px}
 #demoButton span{font-size:14px}
-#demoEdges{overflow-wrap:anywhere}
+#demoEdges{overflow-wrap:anywhere;color:#436e5c;font-size:13px}#demoLines{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;overflow:visible}
 </style>
-<body><main><h1>hila. <small style="font-size:14px;letter-spacing:0">Prueba de Transformers.js</small></h1>
+<body><main><h1>hila. <small style="font-size:14px;letter-spacing:0">Prueba de Transformers.js · v2</small></h1>
 <p>Este tablero de demostración no utiliza Firebase ni necesita iniciar sesión. Puedes editar las tarjetas o añadir tus propias ideas de prueba.</p>
 <p id="previewState" role="status">Comprobando compatibilidad…</p>
-<div class="cards" id="demoCards"></div>
+<div class="cards" id="demoCards"><svg id="demoLines" aria-hidden="true"></svg></div>
 <div class="actions"><div id="demoButton"></div><button id="demoAdd" type="button">＋ Tarjeta de prueba</button></div>
 <p id="demoEdges"></p>
 </main>
@@ -29,17 +29,38 @@ button{font:inherit;padding:10px;border:1px solid #ddd;border-radius:8px;cursor:
 import {mountHilaAI,detectModel,MAX_CARDS} from '../hila-ai.mjs';
 const $=id=>document.getElementById(id);
 const board={id:'transformers-preview',cards:[
-  {id:'a',title:'Paleta visual',text:'Colores que transmitan serenidad.'},
+  {id:'a',title:'Paleta visual',text:'Colores de la interfaz y contraste entre fondo y texto.'},
   {id:'b',title:'Accesibilidad',text:'Contraste de texto, lectura clara, navegación por teclado.'},
-  {id:'c',title:'Tipografía',text:'Definir tamaños y jerarquía de texto para mejorar la legibilidad.'},
-  {id:'d',title:'Lanzamiento',text:'Preparar pruebas con usuarias y recoger opiniones.'}
+  {id:'c',title:'Tipografía',text:'Definir la jerarquía del texto y la legibilidad de la interfaz.'},
+  {id:'d',title:'Lanzamiento',text:'Preparar pruebas con usuarias y recoger opiniones.'},
+  {id:'e',title:'Test con usuarias',text:'Evaluar el prototipo con usuarias y recoger opiniones.'},
+  {id:'f',title:'Lista de la compra',text:'Verduras, legumbres, fruta y pan.'}
 ],edges:[]};
 let ai;
+const nodes=new Map();
 function renderEdges(){
+  const grid=$('demoCards'),svg=$('demoLines'),origin=grid.getBoundingClientRect();
+  svg.replaceChildren();
+  svg.setAttribute('viewBox','0 0 '+Math.max(1,origin.width)+' '+Math.max(1,origin.height));
+  for(const edge of board.edges){
+    const a=nodes.get(edge.a)?.getBoundingClientRect(),b=nodes.get(edge.b)?.getBoundingClientRect();
+    if(!a||!b)continue;
+    const ax=(a.left+a.right)/2,ay=(a.top+a.bottom)/2,bx=(b.left+b.right)/2,by=(b.top+b.bottom)/2;
+    const horizontal=Math.abs(bx-ax)>=Math.abs(by-ay);
+    const x1=(horizontal?(bx>ax?a.right:a.left):ax)-origin.left;
+    const y1=(horizontal?ay:(by>ay?a.bottom:a.top))-origin.top;
+    const x2=(horizontal?(bx>ax?b.left:b.right):bx)-origin.left;
+    const y2=(horizontal?by:(by>ay?b.top:b.bottom))-origin.top;
+    const dx=Math.abs(x2-x1)*.5,dy=Math.abs(y2-y1)*.5;
+    const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+    path.setAttribute('d',horizontal?'M '+x1+' '+y1+' C '+(x1+Math.sign(x2-x1)*dx)+' '+y1+', '+(x2-Math.sign(x2-x1)*dx)+' '+y2+', '+x2+' '+y2:'M '+x1+' '+y1+' C '+x1+' '+(y1+Math.sign(y2-y1)*dy)+', '+x2+' '+(y2-Math.sign(y2-y1)*dy)+', '+x2+' '+y2);
+    path.setAttribute('fill','none');path.setAttribute('stroke','#436e5c');path.setAttribute('stroke-width','2.3');path.setAttribute('stroke-linecap','round');svg.append(path);
+  }
+
   $('demoEdges').textContent=board.edges.length?'Conexiones creadas: '+board.edges.map(e=>board.cards.find(c=>c.id===e.a).title+' ↔ '+board.cards.find(c=>c.id===e.b).title).join(' · '):'';
 }
 function addCard(c){
-  const card=document.createElement('div');card.className='card';
+  const card=document.createElement('div');card.className='card';nodes.set(c.id,card);
   const h=document.createElement('input');h.value=c.title;h.placeholder='Título';h.maxLength=100;h.setAttribute('aria-label','Título de tarjeta '+(board.cards.indexOf(c)+1));
   const p=document.createElement('textarea');p.value=c.text;p.placeholder='Contenido';p.maxLength=320;p.setAttribute('aria-label','Contenido de tarjeta '+(board.cards.indexOf(c)+1));
   h.oninput=()=>{c.title=h.value;renderEdges();ai?.refresh();};
@@ -48,6 +69,8 @@ function addCard(c){
   return h;
 }
 for(const c of board.cards) addCard(c);
+if(typeof ResizeObserver==='function')new ResizeObserver(renderEdges).observe($('demoCards'));
+window.addEventListener('resize',renderEdges);
 $('demoAdd').onclick=()=>{
   if(board.cards.length>=MAX_CARDS)return;
   const c={id:'demo-'+board.cards.length,title:'',text:''};board.cards.push(c);
@@ -59,7 +82,7 @@ try {
   const source=await fetch('../index.html').then(r=>r.text());
   const doc=new DOMParser().parseFromString(source,'text/html');
   const css=document.createElement('style');css.textContent=doc.querySelector('style').textContent.split('/* Optional local AI:')[1].replace(/^.*?\*\//s,'');
-  css.textContent+='\n:root{--panel:#fff;--ink:#252825;--border:#ddd}button.primary{background:#436e5c;color:white}';
+  css.textContent+='\n:root{--panel:#fff;--ink:#252825;--border:#ddd;--bg:#f6f5f0}button.primary{background:#436e5c;color:white}';
   document.head.append(css);
   $('demoButton').append(doc.querySelector('#aiToggle'));
   $('aiToggle').style.width='46px';
@@ -71,7 +94,7 @@ try {
   }});
   const state=await detectModel();
   const supported=state==='supported';
-  $('previewState').textContent=supported?'Tu navegador admite los requisitos básicos. Pulsa el icono para cargar el modelo y comprobar que funciona.':'El navegador no admite WebAssembly o workers en este contexto. Prueba en Chrome o Safari actualizado.';
+  $('previewState').textContent=supported?'Tu navegador admite los requisitos básicos. Pulsa el icono para analizar las relaciones entre las tarjetas. La prueba comprueba si el modelo ya está guardado.':'El navegador no admite WebAssembly o workers en este contexto. Prueba en Chrome o Safari actualizado.';
   if(supported){const help=document.createElement('span');help.textContent='Probar IA local';$('demoButton').append(help);}
 } catch {
   $('previewState').textContent='No pudo cargarse la página de prueba. Ábrela mediante un servidor localhost.';

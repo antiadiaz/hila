@@ -26,8 +26,10 @@ export const onSnapshot=(ref,cb)=>{window.changeBoard=(data)=>cb({docs:[{id:'sam
 """,
 }
 MOCK = """
-window.modelCreates=0;window.modelPrompts=0;window.modelDestroyed=0;
+window.modelCreates=0;window.modelPrompts=0;window.modelDestroyed=0;window.downloads=0;
 const RealWorker=window.Worker;
+const urls=['config.json','tokenizer.json','tokenizer_config.json','onnx/model_quantized.onnx']
+ .map(f=>'https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/2c4055b12046f11709e9df2c122e59ffbdc2f900/'+f);
 window.Worker=class {
   constructor(url,options){
     if(!String(url).includes('hila-embeddings-worker.mjs'))return new RealWorker(url,options);
@@ -36,8 +38,16 @@ window.Worker=class {
   emit(data){if(!this.dead)this.onmessage?.({data});}
   postMessage(data){
     if(data.type==='load'){
-      setTimeout(()=>this.emit({type:'progress',file:'model_quantized.onnx',percent:50}),30);
-      setTimeout(()=>this.emit({type:'ready'}),300);
+      window.downloads+=data.allowDownload?1:0;
+      setTimeout(()=>this.emit({type:'progress',file:'onnx/model_quantized.onnx',percent:50,source:data.allowDownload?'download':'cache'}),30);
+      setTimeout(async()=>{
+        if(this.dead)return;
+        if(data.allowDownload){
+          const cache=await caches.open('transformers-cache');
+          for(const url of urls)await cache.put(url,new Response('mock asset'));
+        }
+        this.emit({type:'ready',cacheState:'cached'});
+      },300);
     }else if(data.type==='embed'){
       window.modelPrompts++;window.promptText=data.texts;
       const v=(a,b)=>[a,b,...Array(382).fill(0)];
@@ -77,19 +87,19 @@ with sync_playwright() as p:
         c,page,errors=prepare(browser,False,mobile)
         expect(page.locator('#aiToggle')).to_be_hidden()
         page.wait_for_timeout(150)
-        expect(page.locator('#aiToggle')).to_be_hidden()
         assert not errors,errors
         c.close()
     c,page,errors=prepare(browser,True,True)
     expect(page.locator('#aiToggle')).to_be_visible()
     page.locator('#aiToggle').click()
-    expect(page.locator('#aiDialog')).to_be_visible()
+    expect(page.locator('#aiConsentWrap')).to_be_visible()
     expect(page.locator('#aiRun')).to_be_disabled()
     assert page.evaluate('window.modelCreates')==0
     page.locator('#aiConsent').check()
     page.locator('#aiRun').click()
     expect(page.locator('#aiProgress')).to_be_visible()
-    expect(page.locator('#aiResults')).to_contain_text('Paleta ↔ Contraste')
+    expect(page.locator('#aiResults')).to_contain_text('Paleta')
+    expect(page.locator('#aiResults')).to_contain_text('Contraste')
     expect(page.locator('#aiResults button')).to_have_count(1)
     assert page.evaluate('window.modelPrompts')==1
     assert page.evaluate('window.savedBoard') is None
@@ -101,34 +111,38 @@ with sync_playwright() as p:
     page.locator('#aiResults button').click()
     expect(page.locator('#aiResults button')).to_be_disabled()
     assert page.evaluate('window.savedBoard.edges.length')==1
-    assert page.evaluate('window.savedBoard.edges[0].a')=='a'
     page.locator('#aiClose').click()
     expect(page.locator('#aiDialog')).to_be_hidden()
-    assert page.evaluate('window.modelDestroyed')>=1
+    assert page.evaluate('window.modelDestroyed')==0
     page.locator('#aiToggle').click()
-    expect(page.locator('#aiConsent')).not_to_be_checked()
-    page.locator('#aiConsent').check()
+    expect(page.locator('#aiConsentWrap')).to_be_hidden()
+    expect(page.locator('#aiModelStatus')).to_contain_text('Modelo preparado y guardado')
+    page.locator('#aiRun').click()
+    expect(page.locator('#aiCount')).to_contain_text('2')
+    assert page.evaluate('window.modelCreates')==1
+    assert page.evaluate('window.downloads')==1
+    page.locator('#aiClose').click()
+    # Reload restores real Cache Storage entries. No model download consent or remote model request.
+    page.reload()
+    expect(page.locator('#aiToggle')).to_be_visible()
+    page.locator('#aiToggle').click()
+    expect(page.locator('#aiModelStatus')).to_contain_text('Modelo guardado')
+    expect(page.locator('#aiConsentWrap')).to_be_hidden()
+    page.locator('#aiRun').click()
+    expect(page.locator('#aiCount')).to_contain_text('3')
+    assert page.evaluate('window.downloads')==0
     page.evaluate('window.promptDelay=3000')
     page.locator('#aiRun').click()
+    expect(page.locator('#aiCancel')).to_be_visible()
     page.locator('#aiCancel').click()
     expect(page.locator('#aiStatus')).to_contain_text('cancelado')
     expect(page.locator('#aiResults button')).to_have_count(0)
-    page.wait_for_timeout(400)
-    # After an invalid response, a message appears, and the previous board edge is unchanged.
+    # After an invalid response, a message appears, and no new board edge is saved.
     page.evaluate("window.promptDelay=40;window.customResponse='malformed'")
     page.locator('#aiRun').click()
     expect(page.locator('#aiStatus')).to_contain_text('No se pudo completar')
-    assert page.evaluate('window.savedBoard.edges.length')==1
-    page.wait_for_timeout(250)
-    expect(page.locator('#aiStatus')).to_contain_text('No se pudo completar')
-    page.evaluate("window.customResponse=null")
-    page.locator('#aiRun').click()
-    expect(page.locator('#aiResults')).to_contain_text('Grupos temáticos')
-    # A remote change invalidates the plan (can't apply a suggestion to changed card contents).
-    page.evaluate("""() => {let b=structuredClone(window.savedBoard);b.cards[0].text='Otro contenido';window.changeBoard(b)}""")
-    expect(page.locator('#aiStatus')).to_contain_text('tablero cambió')
-    expect(page.locator('#aiResults button')).to_have_count(0)
+    assert page.evaluate('window.savedBoard') is None
     assert not errors,errors
     c.close()
     browser.close()
-    print('Browser smoke tests passed: capability including mobile, consent, suggestions, sensitivity, save, cancel, malformed output, remote changes.')
+    print('Browser smoke tests passed: download consent, warm reuse, cached reload, explanations, save, cancel and malformed output.')

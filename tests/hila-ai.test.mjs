@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {prepareBoard,MAX_CARDS} from '../hila-ai.mjs';
-import {embeddingInputs,suggestFromEmbeddings,runEmbeddingWorker,EMBEDDING_DIMENSIONS} from '../hila-embeddings.mjs';
+import {inspectModelCache,REQUIRED_MODEL_FILES,modelFileURL,MODEL_CACHE} from '../hila-model-cache.mjs';
+import {embeddingInputs,suggestFromEmbeddings,runEmbeddingWorker,createEmbeddingSession,sharedTerms,EMBEDDING_DIMENSIONS} from '../hila-embeddings.mjs';
 
 const board={id:'private-board',name:'private-name',references:{text:'private-reference'},cards:[
   {id:'a',title:'Accesibilidad',text:'Contraste y lectura',stickies:[{text:'private-note'}]},
@@ -54,7 +55,7 @@ test('worker receives no texts before model is ready; result frees resources',as
  const sent=[];let closed=false;let fake;
  fake={postMessage(data){sent.push(data);if(data.type==='load')queueMicrotask(()=>fake.onmessage({data:{type:'ready'}}));if(data.type==='embed')queueMicrotask(()=>fake.onmessage({data:{type:'result',embeddings:vectors}}));},terminate(){closed=true}};
  const promise=runEmbeddingWorker(['test1','test2'],{workerFactory:()=>fake});
- assert.deepEqual(sent,[{type:'load'}]);
+ assert.deepEqual(sent,[{type:'load',allowDownload:true}]);
  const got=await promise;assert.equal(got,vectors);assert.ok(closed);
  assert.deepEqual(sent[1],{type:'embed',texts:['test1','test2']});
 });
@@ -62,11 +63,54 @@ test('cancel terminates worker without sending card contents or writing results'
  const sent=[];let closed=false;const c=new AbortController();
  const promise=runEmbeddingWorker(['test1','test2'],{workerFactory:()=>({postMessage:m=>sent.push(m),terminate:()=>closed=true}),signal:c.signal});
  c.abort();await assert.rejects(promise,{name:'AbortError'});
- assert.ok(closed);assert.deepEqual(sent,[{type:'load'}]);
+ assert.ok(closed);assert.deepEqual(sent,[{type:'load',allowDownload:true}]);
 });
 test('worker error rejects and releases runtime',async()=>{
  let fake,closed=false;
  fake={postMessage(){queueMicrotask(()=>fake.onmessage({data:{type:'error',message:'Test failure'}}));},terminate(){closed=true}};
  await assert.rejects(runEmbeddingWorker(['a','b'],{workerFactory:()=>fake}),/Test failure/);
  assert.ok(closed);
+});
+
+test('cache inspection checks actual required files, not a marker',async()=>{
+ const present=new Set(REQUIRED_MODEL_FILES.map(modelFileURL));
+ const cacheStorage={has:async name=>name===MODEL_CACHE,open:async()=>({match:async url=>present.has(url)?{ok:true}:undefined})};
+ assert.equal((await inspectModelCache(cacheStorage)).state,'cached');
+ present.delete(modelFileURL('onnx/model_quantized.onnx'));
+ const partial=await inspectModelCache(cacheStorage);
+ assert.equal(partial.state,'missing');
+ assert.equal(partial.files.length,3);
+ assert.equal((await inspectModelCache({has:async()=>false})).state,'missing');
+ assert.equal((await inspectModelCache({has:async()=>{throw new Error('Denied')}})).state,'unavailable');
+});
+test('warm worker analyzes twice without loading model twice',async()=>{
+ let creates=0,terminates=0,worker;
+ const messages=[];
+ const session=createEmbeddingSession({workerFactory:()=>{
+  creates++;
+  worker={postMessage(data){messages.push(data);if(data.type==='load')queueMicrotask(()=>worker.onmessage({data:{type:'ready',cacheState:'cached'}}));else if(data.type==='embed')queueMicrotask(()=>worker.onmessage({data:{type:'result',embeddings:vectors}}));},terminate(){terminates++;}};
+  return worker;
+ }});
+ try{
+  await session.run(['a','b'],{allowDownload:true});
+  assert.equal(session.isReady(),true);
+  await session.run(['b','c'],{allowDownload:false});
+  assert.equal(creates,1);assert.equal(messages.filter(x=>x.type==='load').length,1);
+  assert.equal(messages.filter(x=>x.type==='embed').length,2);
+  assert.equal(terminates,0);
+ }finally{session.dispose();}
+ assert.equal(terminates,1);
+});
+test('cached model load explicitly forbids downloading',async()=>{
+ const sent=[];let worker;
+ const session=createEmbeddingSession({workerFactory:()=>{
+  worker={postMessage(data){sent.push(data);if(data.type==='load')queueMicrotask(()=>worker.onmessage({data:{type:'ready'}}));else queueMicrotask(()=>worker.onmessage({data:{type:'result',embeddings:vectors}}));},terminate(){}};
+  return worker;
+ }});
+ try{await session.run(['a','b']);assert.deepEqual(sent[0],{type:'load',allowDownload:false});}
+ finally{session.dispose();}
+});
+test('shared terms are factual evidence, not invented explanations',()=>{
+ assert.deepEqual(sharedTerms({title:'Estética',body:'Contraste de texto y color.'},{title:'Accesibilidad',body:'Verificar contraste y texto.'}),['contraste','texto']);
+ assert.deepEqual(sharedTerms({title:'Música',body:'Batería'},{title:'Futbol',body:'Portería'}),[]);
 });

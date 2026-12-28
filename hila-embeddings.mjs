@@ -60,44 +60,101 @@ export function suggestFromEmbeddings(snapshot, embeddings, currentEdges = [], t
   const groups=clusters.filter(g=>g.length>1).map(group=>{
     const average=i=>group.reduce((sum,j)=>sum+(i===j?0:similarities[i][j]),0)/(group.length-1);
     const representative=group.reduce((a,b)=>average(b)>average(a)?b:a);
-    return {name:'En torno a «'+label(cards[representative])+'»',cards:group.map(i=>cards[i]),score:average(representative)};
+    return {name:'Idea central: «'+label(cards[representative])+'»',cards:group.map(i=>cards[i]),score:average(representative)};
   }).sort((a,b)=>b.cards.length-a.cards.length || b.score-a.score || a.cards[0].n-b.cards[0].n);
   return {connections:candidates.slice(0,8),groups:groups.slice(0,5)};
 }
 
-// Actual inference lives in a dedicated Worker; the main UI never imports the external runtime.
-export function runEmbeddingWorker(texts,{signal,onStatus=()=>{},workerFactory=()=>new Worker(new URL('./hila-embeddings-worker.mjs',import.meta.url),{type:'module'}),timeout=720000}={}){
-  return new Promise((resolve,reject)=>{
-    if(signal?.aborted){reject(new DOMException('Cancelado','AbortError'));return;}
-    let worker,timer,settled=false,ready=false;
-    const finish=(error,value)=>{
-      if(settled)return;
-      settled=true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort',abort);
-      try{worker?.terminate();}catch{}
-      error?reject(error):resolve(value);
-    };
-    const abort=()=>finish(new DOMException('Cancelado','AbortError'));
-    try{
-      worker=workerFactory();
-      signal?.addEventListener('abort',abort,{once:true});
-      if(signal?.aborted){abort();return;}
-      timer=setTimeout(()=>finish(new Error('Se agotó el tiempo de espera del modelo.')),timeout);
-      worker.onmessage=({data})=>{
-        if(settled || !data)return;
-        if(data.type==='ready' && !ready){
-          ready=true;
-          onStatus({type:'analyzing',completed:0,total:texts.length});
-          try{worker.postMessage({type:'embed',texts});}catch(e){finish(e);}
-        }
-        else if(data.type==='result' && ready) finish(null,data.embeddings);
-        else if(data.type==='error') finish(new Error(typeof data.message==='string'?data.message:'Error del modelo'));
-        else if(['loading','progress','analyzing'].includes(data.type)) onStatus(data);
-      };
-      worker.onerror=()=>finish(new Error('No se pudo cargar el motor local.'));
-      worker.onmessageerror=()=>finish(new Error('No se pudo leer el resultado del motor local.'));
-      worker.postMessage({type:'load'});
-    }catch(error){finish(error);}
-  });
+// Keep a loaded, text-free extractor in a dedicated Worker between successful analyses.
+// An inactivity timer frees its memory; cancellation/error destroys it immediately.
+export function createEmbeddingSession({
+  workerFactory=()=>new Worker(new URL('./hila-embeddings-worker.mjs',import.meta.url),{type:'module'}),
+  idleMs=180000,timeout=720000
+}={}){
+  let worker=null,ready=false,job=null,idleTimer=null;
+  function release(){
+    clearTimeout(idleTimer);idleTimer=null;
+    try{worker?.terminate();}catch{}
+    worker=null;ready=false;
+  }
+  function finish(error,value){
+    const active=job;
+    if(!active)return;
+    job=null;
+    clearTimeout(active.timer);
+    active.signal?.removeEventListener('abort',active.abort);
+    active.texts=null;
+    if(error){release();active.reject(error);}
+    else{
+      idleTimer=setTimeout(release,idleMs);
+      active.resolve(value);
+    }
+  }
+  function dispose(){
+    if(job)finish(new DOMException('Cancelado','AbortError'));
+    else release();
+  }
+  function embed(active){
+    if(job!==active)return;
+    active.onStatus({type:'analyzing',completed:0,total:active.texts.length});
+    worker.postMessage({type:'embed',texts:active.texts});
+  }
+  function run(texts,{signal,onStatus=()=>{},allowDownload=false}={}){
+    return new Promise((resolve,reject)=>{
+      if(signal?.aborted){reject(new DOMException('Cancelado','AbortError'));return;}
+      if(job){reject(new Error('Ya hay un análisis en curso'));return;}
+      clearTimeout(idleTimer);idleTimer=null;
+      const active={texts,signal,onStatus,resolve,reject,abort:()=>finish(new DOMException('Cancelado','AbortError'))};
+      job=active;
+      signal?.addEventListener('abort',active.abort,{once:true});
+      active.timer=setTimeout(()=>finish(new Error('El modelo tardó demasiado.')),timeout);
+      try{
+        if(signal?.aborted){active.abort();return;}
+        if(worker&&ready){embed(active);return;}
+        worker=workerFactory();
+        const target=worker;
+        target.onmessage=({data})=>{
+          // Ignore late events from a terminated Worker.
+          const current=job;
+          if(worker!==target||!current||!data)return;
+          try{
+            if(data.type==='ready'&&!ready){
+              ready=true;
+              current.onStatus({type:'ready',cacheState:data.cacheState});
+              embed(current);
+            }else if(data.type==='result'&&ready)finish(null,data.embeddings);
+            else if(data.type==='error')finish(new Error(typeof data.message==='string'?data.message:'Error del modelo'));
+            else if(['loading','progress','analyzing'].includes(data.type))current.onStatus(data);
+          }catch(error){finish(error);}
+        };
+        target.onerror=()=>{if(worker===target){if(job)finish(new Error('No se pudo cargar el motor local.'));else release();}};
+        target.onmessageerror=()=>{if(worker===target){if(job)finish(new Error('No se pudo leer el resultado del motor local.'));else release();}};
+        target.postMessage({type:'load',allowDownload});
+      }catch(error){finish(error);}
+    });
+  }
+  return {run,dispose,isReady:()=>ready&&!!worker};
+}
+
+// One-shot helper retained for tests and callers that explicitly want immediate teardown.
+export async function runEmbeddingWorker(texts,{signal,onStatus,workerFactory,timeout,allowDownload=true}={}){
+  const session=createEmbeddingSession({workerFactory,timeout});
+  try{return await session.run(texts,{signal,onStatus,allowDownload});}
+  finally{session.dispose();}
+}
+
+// Explain what can actually be verified from the card text; no fabricated semantic rationale.
+const stopWords=new Set('para como este esta estos estas sobre desde entre hacia cada donde quien todo toda todos todas algo mucho mucha puede pueden hacer tener tiene tienen dicho misma mismo otras otros porque pero cuando mientras aunque mediante con sin una unos unas son por del las los que fue más muy the this that with from into your about their there these those have has will would should some other'.split(' '));
+function wordMap(text){
+  const words=new Map();
+  for(const word of String(text).toLocaleLowerCase('es').match(/[\p{L}\p{N}]+/gu)||[]){
+    if(word.length<4||stopWords.has(word))continue;
+    const key=word.normalize('NFD').replace(/\p{M}/gu,'');
+    if(!words.has(key))words.set(key,word);
+  }
+  return words;
+}
+export function sharedTerms(a,b,limit=5){
+  const first=wordMap([a.title,a.body].join(' ')),second=wordMap([b.title,b.body].join(' '));
+  return [...first.entries()].filter(([key])=>second.has(key)).map(([,value])=>value).slice(0,limit);
 }
