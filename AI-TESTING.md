@@ -1,30 +1,31 @@
-# IA local en Hila — beta, no publicada
+# IA semántica local en Hila — beta Transformers.js (sin publicar)
 
-## Cómo probar el modelo real (sin cuenta)
-1. Descarga esta rama de GitHub (Code → Download ZIP) o clónala.
-2. Descomprime, abre una terminal en la carpeta y ejecuta `python3 -m http.server 8765`.
-3. Abre en Chrome de escritorio actualizado: http://localhost:8765/tests/preview.html
-4. Si Chrome permite la Prompt API, aparecerá el icono de destellos. Confirma la prueba para mayores de 18, inicia el análisis y espera el modelo si necesita descarga.
-5. Comprueba que se muestran conexiones y grupos y que el botón de añadir conecta solo las tarjetas elegidas. Cancela y repite.
-6. Para probar la aplicación completa, abre http://localhost:8765/index.html. El acceso a Firebase requiere que localhost esté autorizado en el proyecto; no se ha cambiado esa configuración. Prueba también una PWA de escritorio y un dispositivo incompatible antes de fusionar la rama.
+## Probar el modelo real (sin cuenta)
+1. Descarga **esta rama**, `beta/transformers-js` (Code → Download ZIP) o clónala. La beta Gemini Nano permanece en su rama independiente.
+2. Detén cualquier servidor anterior con Ctrl+C. Descomprime, abre una terminal en la NUEVA carpeta y ejecuta `python3 -m http.server 8765`.
+3. Abre en Chrome de escritorio actualizado: http://localhost:8765/tests/preview.html. Verás «Prueba de Transformers.js».
+4. Pulsa el icono, acepta la descarga y analiza. La primera descarga incluye pesos cuantizados (118 MB), un tokenizador (17,1 MB), archivos auxiliares y el runtime WebAssembly/JS. Depende de la conexión; el navegador puede conservarlos en caché.
+5. Comprueba las conexiones y grupos. Prueba los niveles Amplia / Equilibrada / Estricta (recalculan instantáneamente a partir de los vectores, no descargan el modelo). Edita las tarjetas de ejemplo o añade otras para comprobar diferentes temáticas.
+6. Si quieres probar la aplicación completa, abre http://localhost:8765/index.html. El acceso a Firebase requiere que localhost esté autorizado; no se ha cambiado esa configuración.
 
-## Alcance y privacidad
-- Prompt API de Chrome (`LanguageModel`), sin claves nuevas, registros adicionales, facturación por consulta ni alternativa remota. Chrome descarga y administra el modelo; el contenido del análisis se procesa en el dispositivo. Hila sigue utilizando la autenticación y sincronización Firebase que ya tenía.
-- Solo títulos y texto de las primeras 24 tarjetas con contenido (100 caracteres de título, 320 de cuerpo). Las tarjetas sin texto, imágenes, notas adheridas, referencias e identificadores reales no se incluyen en el prompt.
-- Se emplean IDs numéricos temporales y datos de conexiones existentes. La respuesta se ajusta a un esquema JSON y se valida para evitar IDs inventados, duplicados y auto-conexiones. No se ejecuta HTML generado. Se conservan las sugerencias únicamente en memoria y la lógica existente guarda exclusivamente conexiones aceptadas.
-- El botón se oculta en dispositivos no compatibles, móviles o contextos inseguros. La confirmación previa es explícita. Los grupos son una propuesta informativa y no cambian la posición ni el color de las tarjetas. El contador de análisis completados está en localStorage por cuenta y dispositivo, sin telemetría.
-- Se cancela y se desecha el contexto al cerrar el diálogo o cambiar de tablero; un cambio de contenido invalida las sugerencias.
+## Motor y privacidad
+- Transformers.js 3.8.1 (versión fija desde jsDelivr) + `Xenova/paraphrase-multilingual-MiniLM-L12-v2` (revisión fija `2c4055b12046f11709e9df2c122e59ffbdc2f900`), pesos q8. Modelo no generativo de 384 dimensiones, multilingüe, licencia Apache-2.0. Inferencia WebAssembly en un worker dedicado con un hilo, sin requerir WebGPU ni SharedArrayBuffer.
+- Descarga explícita de archivos estáticos (CDN/Hugging Face) al ejecutar el análisis. Sin claves, registro de IA, servicio de inferencia remoto, telemetría ni costes por consulta. El texto se transmite al worker local solo después de cargar el modelo; no se incluye en ninguna URL ni se envía al Hub. Firebase sigue realizando la sincronización normal de Hila.
+- Se incluyen títulos (hasta 100 caracteres) y texto (hasta 320 caracteres) de las primeras 24 tarjetas con contenido. Se excluyen imágenes, notas adheridas, referencias e IDs de cuenta, tablero y tarjetas. El modelo puede truncar texto largo a su límite de tokens.
+- El algoritmo compara similitud coseno, descarta conexiones ya creadas, no fuerza relaciones por debajo del umbral y propone como máximo ocho conexiones nuevas y cinco grupos. Agrupación de enlace completo para evitar juntar tarjetas lejanas por una mera cadena de coincidencias. El título del grupo procede de la tarjeta más central; no es un título creado por IA. La similitud NO es una probabilidad de acierto.
+- Umbral inicial experimental 0,48, regulable entre 0,35 (amplia) y 0,60 (estricta). Requiere calibración con tableros reales. Solo las conexiones revisadas y aceptadas por la usuaria se guardan mediante el flujo existente; los grupos son sugerencias visuales, no reorganizaciones automáticas.
+- Se cancela el worker al cerrar, terminar el análisis o cambiar de tablero. El contenido alterado invalida las sugerencias. Se guardan únicamente los recuentos locales por cuenta/dispositivo, no embeddings ni respuestas.
+- Se detectan WebAssembly, Worker y contexto seguro sin iniciar descargas. Esto es **una comprobación preliminar**, no garantiza RAM, rendimiento o soporte de todos los operadores del runtime. Chrome, Safari y dispositivos móviles compatibles deberán comprobarse individualmente. En caso de fallo no hay alternativa remota.
 
 ## Seguridad y menores
-Esta rama incluye confirmación 18+ como decisión conservadora para pruebas, NO como afirmación de requisito legal/contractual de la Prompt API. Es una declaración voluntaria, no una verificación de edad. No registrar fechas de nacimiento. No publicar hasta aclarar las condiciones aplicables a Hila y definir un mecanismo de acceso apropiado para menores (o mantener la función deshabilitada para ellos). La Prompt API no es la app Gemini ni la API de Gemini en la nube y no se deben extrapolar sus requisitos de edad. Revisar la política de uso generativo, incluidos los cambios anunciados para el 5 de enero de 2027, y probar respuestas inesperadas.
+Esta variante sustituye la Prompt API generativa por una comparación de similitud no generativa y no usa condiciones de Gemini. No publica la función ni introduce recogida de fecha de nacimiento. La casilla autoriza expresamente la descarga/análisis local. Antes de publicar: revisar licencias (modelo original y distribución ONNX, runtime y dependencias), privacidad y menores, comprobar peticiones de red en navegador y considerar alojar localmente los archivos del runtime para evitar la dependencia de CDN; la versión y revisión están fijadas como mitigación inicial. El caché del navegador no es garantía de disponibilidad offline de toda la aplicación.
 
-Documentación oficial:
-- https://developer.chrome.com/docs/ai/prompt-api
-- https://developer.chrome.com/docs/ai/get-started
-- https://developer.chrome.com/docs/ai/inform-users-of-model-download
-- https://policies.google.com/terms/generative-ai/use-policy
+Documentación:
+- https://huggingface.co/docs/transformers.js/v3.8.1/en/pipelines
+- https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2
+- https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
 
 ## Pruebas
-- `node --test tests/hila-ai.test.mjs`: pruebas de preparación, límites y validación de resultados.
-- `python tests/browser_ai.py`: smoke test de integración con Firebase y Prompt API simuladas; necesita Playwright y Chromium instalado (`CHROMIUM_PATH` opcional), y servidor local en puerto 8765.
-- Pendiente: ejecutar el smoke test en navegador disponible, prueba real de inferencia en Chrome y PWA, revisar calidad/contraste y política para menores, verificar reglas de Firestore en el proyecto real. No se han tocado las reglas, cuentas ni los datos existentes.
+- `node --test tests/hila-ai.test.mjs`: preparación, privacidad, límites, sugerencias de vectores simulados, umbrales, agrupación, entradas inválidas y cancelación del worker.
+- `python tests/browser_ai.py`: smoke test con Firebase y worker simulados (requiere Playwright + Chromium y servidor local 8765).
+- Pendiente: ejecutar smoke test en navegador disponible, inferencia real con el modelo descargado en Chrome, Safari, PWA e iPad; rendimiento, precisión de las sugerencias, seguridad y privacidad. No se han tocado las cuentas, reglas Firebase ni los datos existentes.

@@ -1,59 +1,72 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareBoard, createPrompt, validateSuggestions, isDesktop, MAX_CARDS} from '../hila-ai.mjs';
+import {prepareBoard,MAX_CARDS} from '../hila-ai.mjs';
+import {embeddingInputs,suggestFromEmbeddings,runEmbeddingWorker,EMBEDDING_DIMENSIONS} from '../hila-embeddings.mjs';
 
-const board = {
-  id: 'secret-board', name: 'private-name', references: {text: 'secret-ref'},
-  cards: [
-    {id: 'private-id-1', title: 'Color', text: 'Paleta', stickies: [{text: 'secret-note'}]},
-    {id: 'private-id-2', title: 'Contraste', text: 'Accesibilidad'},
-    {id: 'private-id-3', title: 'Tipografía', text: 'Lectura'},
-    {id: 'empty', title: '', text: ''},
-  ],
-  edges: [{a: 'private-id-1', b: 'private-id-2'}],
-};
-const snapshot = () => prepareBoard(board, c => c.text);
-
-test('minimal and bounded inputs; no IDs, notes, references or board name', () => {
-  const snap = snapshot();
-  assert.equal(snap.cards.length, 3);
-  assert.deepEqual(snap.edges, [[1,2]]);
-  const prompt = createPrompt(snap);
-  for (const secret of ['secret-board','private-name','secret-ref','secret-note','private-id-1']) assert.ok(!prompt.includes(secret));
-  assert.ok(prompt.includes('Accesibilidad'));
-  const many = prepareBoard({cards: Array.from({length: 50}, (_,i)=>({id:String(i),title:'x'.repeat(150),text:'x'.repeat(1000)}))}, c=>c.text);
-  assert.equal(many.total,50);
-  assert.equal(many.cards.length,MAX_CARDS);
-  assert.equal(many.cards[0].title.length,100);
-  assert.equal(many.cards[0].body.length,320);
+const board={id:'private-board',name:'private-name',references:{text:'private-reference'},cards:[
+  {id:'a',title:'Accesibilidad',text:'Contraste y lectura',stickies:[{text:'private-note'}]},
+  {id:'b',title:'Tipografía',text:'Legibilidad'},
+  {id:'c',title:'Paleta',text:'Colores'},
+  {id:'d',title:'Cocina',text:'Preparar lentejas'},
+  {id:'empty',title:'',text:''},
+],edges:[{a:'a',b:'b'}]};
+const snapshot=()=>prepareBoard(board,c=>c.text);
+const vector=(...v)=>[...v,...Array(EMBEDDING_DIMENSIONS-v.length).fill(0)];
+const vectors=[vector(1,0,0),vector(.9,.2,0),vector(.8,.3,0),vector(0,0,1)];
+test('analysis input consists only of bounded card text',()=>{
+ const snap=snapshot();
+ assert.equal(snap.cards.length,4);
+ const input=embeddingInputs(snap);
+ assert.deepEqual(input,['Accesibilidad. Contraste y lectura','Tipografía. Legibilidad','Paleta. Colores','Cocina. Preparar lentejas']);
+ for(const secret of ['private-board','private-name','private-reference','private-note'])assert.ok(!JSON.stringify(input).includes(secret));
+ const many=prepareBoard({cards:Array.from({length:50},(_,i)=>({id:String(i),title:'x'.repeat(150),text:'x'.repeat(1000)}))},c=>c.text);
+ assert.equal(many.total,50);assert.equal(many.cards.length,MAX_CARDS);
+ assert.equal(many.cards[0].title.length,100);assert.equal(many.cards[0].body.length,320);
 });
-
-test('rejects invalid IDs, self edges, existing edges and duplicate suggestions', () => {
-  const got = validateSuggestions(JSON.stringify({connections: [
-    {a:1,b:2,reason:'already linked'}, {a:1,b:1,reason:'self'},
-    {a:1,b:99,reason:'invented'}, {a:1,b:3,reason:'related'},
-    {a:3,b:1,reason:'duplicate'}, {a:'2',b:3,reason:'wrong type'},
-    {a:2,b:3,reason:42}
-  ],groups:[
-    {name:'Lectura',cards:[2,3,99,3]}, {name:'duplicate',cards:[3,2]},
-    {name:'invalid',cards:[99,1]}, {name:42,cards:[1,2]},
-  ]}), snapshot(), board.edges);
-  assert.equal(got.connections.length,1);
-  assert.equal(got.connections[0].b.id,'private-id-3');
-  assert.equal(got.groups.length,1);
-  assert.deepEqual(got.groups[0].cards.map(c=>c.id),['private-id-2','private-id-3']);
+test('existing connections do not repeat and unrelated cards stay separate',()=>{
+ const out=suggestFromEmbeddings(snapshot(),vectors,board.edges,.48);
+ assert.equal(out.connections.length,2);
+ assert.ok(out.connections.every(e=>e.a.id!=='d'&&e.b.id!=='d'));
+ assert.ok(out.connections.every(e=>!(e.a.id==='a'&&e.b.id==='b')));
+ assert.equal(out.groups.length,1);
+ assert.deepEqual(out.groups[0].cards.map(c=>c.id),['a','b','c']);
+ assert.equal(board.edges.length,1);
 });
-
-test('malformed output rejects instead of mutating the board', () => {
-  for (const output of ['not json','{}','null', '{"connections":[],"groups":null}']) {
-    assert.throws(()=>validateSuggestions(output,snapshot(),board.edges));
-  }
-  assert.equal(board.edges.length,1);
+test('no group based on a chain of unrelated ends',()=>{
+ const snap={cards:snapshot().cards.slice(0,3)};
+ const out=suggestFromEmbeddings(snap,[vector(1,0),vector(1,1),vector(0,1)],[],.60);
+ assert.equal(out.connections.length,2);
+ assert.equal(out.groups.length,1);
+ assert.equal(out.groups[0].cards.length,2);
 });
-
-test('desktop feature detection rules reject mobile and iPad disguise', () => {
-  assert.equal(isDesktop({userAgent:'Mozilla Windows Chrome',platform:'Win32'}),true);
-  assert.equal(isDesktop({userAgent:'Android Chrome'}),false);
-  assert.equal(isDesktop({userAgent:'Macintosh',platform:'MacIntel',maxTouchPoints:5}),false);
-  assert.equal(isDesktop({userAgentData:{mobile:true}}),false);
+test('sensitivity adjusts suggestions; no forced connections',()=>{
+ const snap={cards:snapshot().cards.slice(0,2)};
+ const rows=[vector(1,0),vector(.42,.91)];
+ assert.equal(suggestFromEmbeddings(snap,rows,[],.35).connections.length,1);
+ assert.equal(suggestFromEmbeddings(snap,rows,[],.60).connections.length,0);
+});
+test('all vectors and score bounds validated',()=>{
+ for(const bad of [[],[vector(1),vector(1),vector(1),vector(NaN)],[vector(0),vector(1),vector(1),vector(1)],[[1],vector(1),vector(1),vector(1)]])
+   assert.throws(()=>suggestFromEmbeddings(snapshot(),bad,board.edges));
+ assert.throws(()=>suggestFromEmbeddings(snapshot(),vectors,[],2));
+});
+test('worker receives no texts before model is ready; result frees resources',async()=>{
+ const sent=[];let closed=false;let fake;
+ fake={postMessage(data){sent.push(data);if(data.type==='load')queueMicrotask(()=>fake.onmessage({data:{type:'ready'}}));if(data.type==='embed')queueMicrotask(()=>fake.onmessage({data:{type:'result',embeddings:vectors}}));},terminate(){closed=true}};
+ const promise=runEmbeddingWorker(['test1','test2'],{workerFactory:()=>fake});
+ assert.deepEqual(sent,[{type:'load'}]);
+ const got=await promise;assert.equal(got,vectors);assert.ok(closed);
+ assert.deepEqual(sent[1],{type:'embed',texts:['test1','test2']});
+});
+test('cancel terminates worker without sending card contents or writing results',async()=>{
+ const sent=[];let closed=false;const c=new AbortController();
+ const promise=runEmbeddingWorker(['test1','test2'],{workerFactory:()=>({postMessage:m=>sent.push(m),terminate:()=>closed=true}),signal:c.signal});
+ c.abort();await assert.rejects(promise,{name:'AbortError'});
+ assert.ok(closed);assert.deepEqual(sent,[{type:'load'}]);
+});
+test('worker error rejects and releases runtime',async()=>{
+ let fake,closed=false;
+ fake={postMessage(){queueMicrotask(()=>fake.onmessage({data:{type:'error',message:'Test failure'}}));},terminate(){closed=true}};
+ await assert.rejects(runEmbeddingWorker(['a','b'],{workerFactory:()=>fake}),/Test failure/);
+ assert.ok(closed);
 });

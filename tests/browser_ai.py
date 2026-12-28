@@ -1,9 +1,8 @@
-"""Browser integration smoke test with mock Firebase and Prompt API.
+"""Browser integration smoke test with mock Firebase and semantic worker.
 Run a local server from repo root: python -m http.server 8765
 Then: python tests/browser_ai.py (requires playwright and Chromium).
 No live account, real AI, or external traffic is used.
 """
-import json
 import os
 from playwright.sync_api import sync_playwright, expect
 
@@ -27,35 +26,29 @@ export const onSnapshot=(ref,cb)=>{window.changeBoard=(data)=>cb({docs:[{id:'sam
 """,
 }
 MOCK = """
-window.modelCreates = 0;
-window.modelPrompts = 0;
-window.modelDestroyed = 0;
-window.LanguageModel = {
-  availability: async (options) => {window.availabilityOptions=options;return MOCK_STATE;},
-  create: async (options) => {
-    window.modelCreates++;
-    window.createOptions=options;
-    const tracker=new EventTarget();
-    options.monitor(tracker);
-    const e=new Event('downloadprogress');Object.defineProperty(e,'loaded',{value:.5});tracker.dispatchEvent(e);
-    await new Promise(r=>setTimeout(r,200));
-    return {
-      async prompt(text,options) {
-        window.modelPrompts++;
-        window.promptText=text;
-        await new Promise(r=>setTimeout(r,window.promptDelay||70));
-        return window.customResponse||JSON.stringify({connections:[
-            {a:1,b:2,reason:'Ambas tratan de accesibilidad.'},
-            {a:2,b:1,reason:'Duplicada'},{a:1,b:88,reason:'Inválida'}],
-          groups:[{name:'Diseño accesible',cards:[1,2,3]}]});
-      },
-      destroy(){window.modelDestroyed++;}
-    };
+window.modelCreates=0;window.modelPrompts=0;window.modelDestroyed=0;
+const RealWorker=window.Worker;
+window.Worker=class {
+  constructor(url,options){
+    if(!String(url).includes('hila-embeddings-worker.mjs'))return new RealWorker(url,options);
+    window.modelCreates++;this.dead=false;
   }
+  emit(data){if(!this.dead)this.onmessage?.({data});}
+  postMessage(data){
+    if(data.type==='load'){
+      setTimeout(()=>this.emit({type:'progress',file:'model_quantized.onnx',percent:50}),30);
+      setTimeout(()=>this.emit({type:'ready'}),300);
+    }else if(data.type==='embed'){
+      window.modelPrompts++;window.promptText=data.texts;
+      const v=(a,b)=>[a,b,...Array(382).fill(0)];
+      setTimeout(()=>this.emit({type:'result',embeddings:window.customResponse||[v(1,0),v(.9,.2),v(0,1)]}),window.promptDelay||70);
+    }
+  }
+  terminate(){this.dead=true;window.modelDestroyed++;}
 };
 """
 
-def prepare(browser, state=None, mobile=False):
+def prepare(browser, supported=True, mobile=False):
     context=browser.new_context(viewport={'width':1100,'height':750},
                                 user_agent='Mozilla/5.0 (Linux; Android 15) Chrome/150 Mobile' if mobile else None,
                                 service_workers='block')
@@ -72,22 +65,22 @@ def prepare(browser, state=None, mobile=False):
         else: r.abort()
     page.route('**/*',route)
     page.add_init_script("localStorage.setItem('hila-tour-test-user','1');")
-    if state is not None: page.add_init_script(MOCK.replace('MOCK_STATE',json.dumps(state)))
-    else: page.add_init_script('Object.defineProperty(window,"LanguageModel",{value:undefined,configurable:true});')
+    if supported: page.add_init_script(MOCK)
+    else: page.add_init_script('Object.defineProperty(window,"Worker",{value:undefined,configurable:true});')
     page.goto(APP)
     expect(page.locator('article')).to_have_count(3)
     return context,page,errors
 
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH'),headless=True,args=['--no-sandbox'])
-    for state,mobile in [(None,False),('unavailable',False),('available',True)]:
-        c,page,errors=prepare(browser,state,mobile)
+    for mobile in (False,True):
+        c,page,errors=prepare(browser,False,mobile)
         expect(page.locator('#aiToggle')).to_be_hidden()
         page.wait_for_timeout(150)
         expect(page.locator('#aiToggle')).to_be_hidden()
         assert not errors,errors
         c.close()
-    c,page,errors=prepare(browser,'downloadable')
+    c,page,errors=prepare(browser,True,True)
     expect(page.locator('#aiToggle')).to_be_visible()
     page.locator('#aiToggle').click()
     expect(page.locator('#aiDialog')).to_be_visible()
@@ -96,12 +89,14 @@ with sync_playwright() as p:
     page.locator('#aiConsent').check()
     page.locator('#aiRun').click()
     expect(page.locator('#aiProgress')).to_be_visible()
-    expect(page.locator('#aiResults')).to_contain_text('Diseño accesible')
+    expect(page.locator('#aiResults')).to_contain_text('Paleta ↔ Contraste')
     expect(page.locator('#aiResults button')).to_have_count(1)
     assert page.evaluate('window.modelPrompts')==1
     assert page.evaluate('window.savedBoard') is None
-    assert 'test-user' not in page.evaluate('window.promptText')
-    assert page.evaluate('JSON.stringify(window.availabilityOptions.expectedInputs)===JSON.stringify(window.createOptions.expectedInputs)')
+    assert 'test-user' not in ' '.join(page.evaluate('window.promptText'))
+    expect(page.locator('#aiSensitivity')).to_be_visible()
+    page.locator('#aiSensitivity').select_option('0.60')
+    expect(page.locator('#aiResults button')).to_have_count(1)
     expect(page.locator('#aiCount')).to_contain_text('1')
     page.locator('#aiResults button').click()
     expect(page.locator('#aiResults button')).to_be_disabled()
@@ -122,10 +117,10 @@ with sync_playwright() as p:
     # After an invalid response, a message appears, and the previous board edge is unchanged.
     page.evaluate("window.promptDelay=40;window.customResponse='malformed'")
     page.locator('#aiRun').click()
-    expect(page.locator('#aiStatus')).to_contain_text('no pudo completar')
+    expect(page.locator('#aiStatus')).to_contain_text('No se pudo completar')
     assert page.evaluate('window.savedBoard.edges.length')==1
     page.wait_for_timeout(250)
-    expect(page.locator('#aiStatus')).to_contain_text('no pudo completar')
+    expect(page.locator('#aiStatus')).to_contain_text('No se pudo completar')
     page.evaluate("window.customResponse=null")
     page.locator('#aiRun').click()
     expect(page.locator('#aiResults')).to_contain_text('Grupos temáticos')
@@ -136,4 +131,4 @@ with sync_playwright() as p:
     assert not errors,errors
     c.close()
     browser.close()
-    print('Browser smoke tests passed: hidden states, download, consent, suggestions, save, cancel, malformed output, remote changes.')
+    print('Browser smoke tests passed: capability including mobile, consent, suggestions, sensitivity, save, cancel, malformed output, remote changes.')
